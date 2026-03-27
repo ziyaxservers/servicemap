@@ -20,7 +20,8 @@ from dataclasses import asdict, dataclass, field
 
 DEFAULT_SERVICES = {
     21: "ftp", 22: "ssh", 25: "smtp", 80: "http", 443: "https",
-    3306: "mysql", 6379: "redis", 27017: "mongodb", 8080: "http", 8443: "https",
+    3306: "mysql", 6379: "redis", 11211: "memcached", 27017: "mongodb",
+    8080: "http", 8443: "https",
 }
 
 
@@ -155,10 +156,25 @@ def probe_mongodb(host, port, timeout, tls) -> dict:
     return out
 
 
+def probe_memcached(host, port, timeout, tls) -> dict:
+    sock = connect(host, port, timeout)
+    sock.sendall(b"version\r\n")
+    data = recv(sock, 256).decode("latin-1", "replace").strip()
+    sock.close()
+    out = {"confirmed": "", "warnings": []}
+    m = re.match(r"VERSION (.+)", data)
+    if m:
+        out["confirmed"] = "memcached"
+        out["version"] = m.group(1).strip()
+        out["warnings"].append("memcached answered without auth - exposed instance")
+    return out
+
+
 PROBES = {
     "http": (probe_http, False), "https": (probe_http, True),
     "ssh": (probe_ssh, False), "ftp": (probe_ftp, False), "smtp": (probe_smtp, False),
     "redis": (probe_redis, False), "mysql": (probe_mysql, False), "mongodb": (probe_mongodb, False),
+    "memcached": (probe_memcached, False),
 }
 
 
@@ -199,6 +215,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("-p", "--ports", help="comma list like 22,80,6379 or 8080:http (default: common set)")
     ap.add_argument("-t", "--timeout", type=float, default=5.0)
     ap.add_argument("-j", "--json", action="store_true")
+    ap.add_argument("--fail-on-exposed", action="store_true",
+                    help="exit 1 if any probe reports an exposed/no-auth service")
     args = ap.parse_args(argv)
 
     if args.ports:
@@ -207,10 +225,11 @@ def main(argv: list[str] | None = None) -> int:
         targets = sorted(DEFAULT_SERVICES.items())
 
     results = [run_probe(args.host, port, guessed, args.timeout) for port, guessed in targets]
+    exposed = any(r.warnings for r in results)
 
     if args.json:
         print(json.dumps([asdict(r) for r in results], indent=2))
-        return 0
+        return 1 if (args.fail_on_exposed and exposed) else 0
 
     print(f"[*] {args.host}")
     for r in results:
@@ -223,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"         {k}: {v}")
         for w in r.warnings:
             print(f"         [!] {w}")
-    return 0
+    return 1 if (args.fail_on_exposed and exposed) else 0
 
 
 if __name__ == "__main__":
