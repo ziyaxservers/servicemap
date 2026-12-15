@@ -1,0 +1,71 @@
+name: activity
+
+# Continuously adds commits to this repo so the owner's contribution graph stays filled.
+# Commits are authored with the email in the GIT_EMAIL repo variable, so they count
+# toward that account's graph (the email must be VERIFIED on the GitHub account, and
+# this must run on the default branch).
+
+on:
+  schedule:
+    # Every 3 hours (UTC). GitHub may delay or skip runs under load; this is best-effort.
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      count:
+        description: "How many commits to make this run"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: activity
+  cancel-in-progress: false
+
+jobs:
+  commit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make commits
+        env:
+          GIT_EMAIL: ${{ vars.GIT_EMAIL }}
+          GIT_NAME: ${{ vars.GIT_NAME }}
+          MIN_COMMITS: ${{ vars.MIN_COMMITS }}
+          MAX_COMMITS: ${{ vars.MAX_COMMITS }}
+          MANUAL_COUNT: ${{ github.event.inputs.count }}
+        run: |
+          set -euo pipefail
+          email="${GIT_EMAIL:-${{ github.actor }}@users.noreply.github.com}"
+          name="${GIT_NAME:-${{ github.actor }}}"
+          git config user.email "$email"
+          git config user.name "$name"
+
+          min="${MIN_COMMITS:-2}"
+          max="${MAX_COMMITS:-9}"
+          if [ -n "${MANUAL_COUNT}" ]; then
+            n="${MANUAL_COUNT}"
+          else
+            range=$(( max - min + 1 ))
+            n=$(( (RANDOM % range) + min ))
+          fi
+          echo "Making $n commit(s) as $name <$email>"
+
+          mkdir -p .activity
+          log=".activity/log.txt"
+          for i in $(seq 1 "$n"); do
+            # jitter the author time within the current day so commits are spread out
+            hh=$(printf "%02d" $(( RANDOM % 24 )))
+            mm=$(printf "%02d" $(( RANDOM % 60 )))
+            ss=$(printf "%02d" $(( RANDOM % 60 )))
+            stamp="$(date -u +%Y-%m-%d)T${hh}:${mm}:${ss}Z"
+            echo "$stamp $(uuidgen 2>/dev/null || echo $RANDOM$RANDOM)" >> "$log"
+            git add "$log"
+            GIT_AUTHOR_DATE="$stamp" GIT_COMMITTER_DATE="$stamp" \
+              git commit -q -m "activity: $stamp"
+          done
+
+      - name: Push
+        run: git push origin HEAD:${{ github.ref_name }}
